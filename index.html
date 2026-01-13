@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Duyar Döner POS</title>
+
+<style>
+body{margin:0;font-family:Arial;background:#f2f2f2;display:flex;height:100vh}
+.left{width:35%;background:#fff;padding:10px;display:flex;flex-direction:column;box-shadow:2px 0 5px rgba(0,0,0,0.1)}
+.right{width:65%;padding:10px;overflow:auto}
+select,button,input{padding:8px;margin:2px;font-size:14px}
+.order-list{flex:1;overflow:auto}
+.item{display:flex;justify-content:space-between;align-items:center;background:#fafafa;padding:10px;margin-bottom:4px;border-radius:5px;font-size:16px;font-weight:bold;}
+.tabs{display:flex;margin-bottom:10px}
+.tab{flex:1;padding:12px;background:#ddd;margin:2px;text-align:center;border-radius:6px;font-weight:bold;cursor:pointer}
+.tab.active{background:#e91e63;color:#fff}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.product{background:#fff;border-radius:10px;padding:20px 5px;text-align:center;font-weight:bold;cursor:pointer;box-shadow:0 2px 4px rgba(0,0,0,0.1)}
+.total{font-size:18px;font-weight:bold;border-top:2px solid #eee;padding:10px}
+.page{display:none}
+.page.active{display:block}
+</style>
+</head>
+
+<body>
+
+<div class="left">
+<select onchange="openPage(this.value)">
+<option value="pos">Adisyon</option>
+<option value="sales">Günlük Satışlar</option>
+<option value="menu">Menüyü Düzenle</option>
+<option value="history">Geçmiş Adisyonlar</option>
+</select>
+
+<button onclick="clearOrder()">Yeni Sipariş</button>
+
+<div id="orderList" class="order-list"></div>
+
+<div class="total">
+Toplam: ₺<span id="totalPrice">0</span><br>
+Adisyon No: <span id="queueNoUI">1</span>
+</div>
+
+<button onclick="printReceipt()">Fiş Yazdır</button>
+</div>
+
+<div class="right page active" id="posPage">
+<div class="tabs">
+<div class="tab active" onclick="showCat('food')">Yiyecekler</div>
+<div class="tab" onclick="showCat('drink')">İçecekler</div>
+</div>
+
+<div id="foodGrid" class="grid"></div>
+<div id="drinkGrid" class="grid" style="display:none"></div>
+</div>
+
+<div class="right page" id="salesPage">
+<button onclick="openPage('pos')">← Geri</button>
+<pre id="salesReport"></pre>
+</div>
+
+<div class="right page" id="menuPage">
+<button onclick="openPage('pos')">← Geri</button>
+
+<h3>Yeni Ürün Ekle</h3>
+<input id="newName" placeholder="Ürün Adı"><br>
+<input id="newPrice" type="number" placeholder="Fiyat"><br>
+
+<select id="newType">
+<option value="food">Yiyecek</option>
+<option value="drink">İçecek</option>
+</select><br>
+
+<button onclick="addNewProduct()">Ekle</button>
+
+<h3>Mevcut Ürünler</h3>
+<div id="editList"></div>
+</div>
+
+<div class="right page" id="historyPage">
+<button onclick="openPage('pos')">← Geri</button>
+<h3>Bugünkü Adisyonlar</h3>
+<pre id="historyReport"></pre>
+</div>
+
+<script>
+let foods = JSON.parse(localStorage.getItem("foods")) || [
+{name:"Çeyrek Döner",price:70},
+{name:"Yarım Döner",price:90},
+{name:"Tam Döner",price:120}
+];
+
+let drinks = JSON.parse(localStorage.getItem("drinks")) || [
+{name:"Kola",price:30},
+{name:"Ayran",price:20},
+{name:"Su",price:10}
+];
+
+let order = [];
+let sales = JSON.parse(localStorage.getItem("sales")) || {};
+
+let today = new Date().toLocaleDateString();
+let savedDate = localStorage.getItem("orderDate");
+
+if(savedDate !== today){
+  localStorage.setItem("orderDate", today);
+  localStorage.setItem("queueNo","0");
+}
+
+let queueNo = parseInt(localStorage.getItem("queueNo")) + 1;
+document.getElementById("queueNoUI").innerText = queueNo;
+
+function openPage(page){
+  ["posPage","salesPage","menuPage","historyPage"].forEach(id=>{
+    document.getElementById(id).classList.remove("active");
+  });
+
+  if(page==="pos") document.getElementById("posPage").classList.add("active");
+  if(page==="sales"){document.getElementById("salesPage").classList.add("active"); showSales();}
+  if(page==="menu"){document.getElementById("menuPage").classList.add("active"); showEdit();}
+  if(page==="history"){document.getElementById("historyPage").classList.add("active"); showHistory();}
+}
+
+function renderMenu(){
+  let foodGrid=document.getElementById("foodGrid");
+  let drinkGrid=document.getElementById("drinkGrid");
+
+  foodGrid.innerHTML="";
+  drinkGrid.innerHTML="";
+
+  foods.forEach(p=>{
+    foodGrid.innerHTML+=`<div class="product" onclick="addToOrder('${p.name}',${p.price})">${p.name}<br>₺${p.price}</div>`;
+  });
+
+  drinks.forEach(p=>{
+    drinkGrid.innerHTML+=`<div class="product" onclick="addToOrder('${p.name}',${p.price})">${p.name}<br>₺${p.price}</div>`;
+  });
+}
+
+function showCat(cat){
+  foodGrid.style.display = cat==="food"?"grid":"none";
+  drinkGrid.style.display = cat==="drink"?"grid":"none";
+  document.querySelectorAll(".tab")[0].classList.toggle("active",cat==="food");
+  document.querySelectorAll(".tab")[1].classList.toggle("active",cat==="drink");
+}
+
+function addToOrder(name,price){
+  let f=order.find(x=>x.name===name);
+  if(f) f.qty++; else order.push({name,price,qty:1});
+  renderOrder();
+}
+
+function renderOrder(){
+  let list=document.getElementById("orderList");
+  let total=0;
+  list.innerHTML="";
+
+  order.forEach((o,i)=>{
+    total+=o.price*o.qty;
+    list.innerHTML+=`
+    <div class="item">
+    ${o.name} x${o.qty} = ₺${o.price*o.qty}
+    <div>
+      <button onclick="changeQty(${i},-1)">-</button>
+      <button onclick="changeQty(${i},1)">+</button>
+      <button onclick="removeItem(${i})">X</button>
+    </div>
+    </div>`;
+  });
+
+  totalPrice.innerText=total;
+}
+
+function changeQty(i,d){
+  order[i].qty+=d;
+  if(order[i].qty<=0) order.splice(i,1);
+  renderOrder();
+}
+
+function removeItem(i){
+  order.splice(i,1);
+  renderOrder();
+}
+
+function clearOrder(){
+  order=[];
+  renderOrder();
+}
+
+function printReceipt(){
+  if(order.length===0) return;
+
+  let total=0, lines="";
+  order.forEach(o=>{
+    total+=o.price*o.qty;
+    lines+=`${o.name} x${o.qty} = ₺${o.price*o.qty}\n`;
+  });
+
+  let w=window.open("","","width=300,height=600");
+  w.document.write(`<pre>DUYAR DÖNER\n\nSIRA NO: ${queueNo}\n\n${lines}\nTOPLAM: ₺${total}</pre>`);
+  w.print();
+
+  sales[today]=sales[today]||[];
+  sales[today].push(JSON.parse(JSON.stringify(order)));
+  localStorage.setItem("sales",JSON.stringify(sales));
+
+  localStorage.setItem("queueNo",queueNo);
+  queueNo++;
+  queueNoUI.innerText=queueNo;
+  clearOrder();
+}
+
+function showSales(){
+  let map={}, tot=0;
+  (sales[today]||[]).forEach(o=>{
+    o.forEach(i=>{
+      tot+=i.price*i.qty;
+      map[i.name]=(map[i.name]||0)+i.qty;
+    });
+  });
+
+  let text=`Tarih: ${today}\nToplam Ciro: ₺${tot}\n\n`;
+  for(let n in map) text+=`${n}: ${map[n]} adet\n`;
+  salesReport.textContent=text;
+}
+
+function showEdit(){
+  let html="";
+  foods.forEach((p,i)=>html+=`${p.name} ₺${p.price} <button onclick="delMenu('food',${i})">Sil</button><br>`);
+  drinks.forEach((p,i)=>html+=`${p.name} ₺${p.price} <button onclick="delMenu('drink',${i})">Sil</button><br>`);
+  editList.innerHTML=html;
+}
+
+function addNewProduct(){
+  let name=newName.value;
+  let price=parseInt(newPrice.value);
+  if(!name||!price) return;
+
+  (newType.value==="food"?foods:drinks).push({name,price});
+  localStorage.setItem("foods",JSON.stringify(foods));
+  localStorage.setItem("drinks",JSON.stringify(drinks));
+  renderMenu(); showEdit();
+}
+
+function delMenu(type,i){
+  (type==="food"?foods:drinks).splice(i,1);
+  localStorage.setItem("foods",JSON.stringify(foods));
+  localStorage.setItem("drinks",JSON.stringify(drinks));
+  renderMenu(); showEdit();
+}
+
+function showHistory(){
+  let text="";
+  (sales[today]||[]).forEach((o,i)=>{
+    let t=0;
+    text+=`Adisyon No: ${i+1}\n`;
+    o.forEach(it=>{
+      t+=it.price*it.qty;
+      text+=`${it.name} x${it.qty} = ₺${it.price*it.qty}\n`;
+    });
+    text+=`TOPLAM: ₺${t}\n\n`;
+  });
+  historyReport.textContent=text||"Bugün adisyon yok.";
+}
+
+renderMenu();
+renderOrder();
+</script>
+
+</body>
+</html>
